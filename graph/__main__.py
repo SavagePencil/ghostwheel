@@ -3285,9 +3285,9 @@ def cmd_init(target, name=None, world=False):
         from . import connections as connections_mod
         connections_mod.scaffold(target, canon_db, scratch_db)
         print(f"Connections scaffold written: {connections_mod.MCP_FILE} "
-              "(reader on canon, writer on the working copy, credentials "
-              "by environment expansion) and generated passwords in "
-              ".env.")
+              "(reader on canon, writer on the working copy; each server "
+              "reads .env itself, so any launch of the editor finds them) "
+              "and generated passwords in .env.")
         if cmd_connections(target) != 0:
             print("The DBMS half is deferred — run python -m graph "
                   "connections once the DBMS is reachable.")
@@ -3386,9 +3386,9 @@ def cmd_connections(base_dir, reset_passwords=False):
                         for name in declined))
     print(f"Connections ready: '{reader}' answers from '{canon_db}' "
           f"(query-only), '{writer}' authors '{scratch_db}'. The "
-          f"project MCP scaffold ({connections_mod.MCP_FILE}) carries "
-          "them by environment expansion — a session opened here is "
-          "offered both.")
+          f"project MCP scaffold ({connections_mod.MCP_FILE}) launches "
+          "each server reading .env itself — a session opened here is "
+          "offered both, however the editor was launched.")
     return 0
 
 
