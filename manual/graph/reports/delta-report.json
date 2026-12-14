@@ -1,13 +1,13 @@
 {
   "kb": "manual",
   "kind": "delta-report",
-  "proposal_id": "3b8fb114309bf60997423ef6c103dc54b7ee18757e02523ff13806e7bf78153b",
+  "proposal_id": "5a2430ecb2eaf701a3dc32dd1572910118f2b70595f5f67fdb82de583ca6cd22",
   "summary": {
     "edges_added": 0,
     "edges_changed": 0,
     "edges_removed": 0,
     "nodes_added": 0,
-    "nodes_changed": 1,
+    "nodes_changed": 3,
     "nodes_removed": 0
   }
 }
