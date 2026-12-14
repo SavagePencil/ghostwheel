@@ -5,12 +5,15 @@ reader for answering (the query-receipts conduct made live queries
 load-bearing) and a writer for its working copy, created idempotently
 on the DBMS through the admin connection the engine already holds.
 Passwords are generated into the gitignored settings file — key names
-only in the example — and the project MCP scaffold carries credentials
-by environment expansion, never literals, so a session opened in the
-repo gets the connections automatically-with-option.
+only in the example — and the project MCP scaffold launches each
+server reading the settings file itself, never credential literals and
+never a lean on the host environment, so a session opened in the repo
+gets the connections however the editor was launched.
 """
 
 import json
+import subprocess
+import sys
 
 import pytest
 
@@ -114,22 +117,113 @@ def test_passwords_live_in_env_and_only_names_in_the_example(born):
             assert line.endswith("="), f"a password value leaked: {line}"
 
 
-def test_the_mcp_scaffold_expands_env_and_carries_no_literal(born):
+def test_the_mcp_scaffold_is_self_contained_and_carries_no_literal(born):
     target, _ = born
     doc = json.loads((target / ".mcp.json").read_text(encoding="utf-8"))
     servers = doc["mcpServers"]
     assert "neo4j" in servers and "neo4j-scratch" in servers
-    reader_env = servers["neo4j"]["env"]
-    assert reader_env["NEO4J_USERNAME"] == "${NEO4J_READER_USERNAME}"
-    assert reader_env["NEO4J_PASSWORD"] == "${NEO4J_READER_PASSWORD}"
-    assert servers["neo4j"]["env"]["NEO4J_DATABASE"] == "hearth"
-    assert servers["neo4j-scratch"]["env"]["NEO4J_DATABASE"] == \
-        "hearth-scratch"
+    for name, pinned_key, database in (
+            ("neo4j", "NEO4J_READER_USERNAME", "hearth"),
+            ("neo4j-scratch", "NEO4J_WRITER_USERNAME", "hearth-scratch")):
+        entry = servers[name]
+        assert entry["command"] == "/bin/sh"
+        script = entry["args"][1]
+        # the launcher reads the settings file itself — no host-env lean
+        assert ". ./.env" in script
+        assert pinned_key in script
+        assert f'NEO4J_DATABASE="{database}"' in script
+        assert "exec uvx mcp-neo4j-cypher" in script
+        assert "env" not in entry  # nothing left for the client to expand
     text = (target / ".mcp.json").read_text(encoding="utf-8")
     env = read_config(target)
     assert env["NEO4J_READER_PASSWORD"] not in text  # never a literal
+    assert env["NEO4J_WRITER_PASSWORD"] not in text
     gitignore = (target / ".gitignore").read_text(encoding="utf-8")
     assert ".env" in gitignore.splitlines()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh launcher")
+def test_the_launcher_serves_each_principal_its_own_scoped_env(
+        born, tmp_path):
+    """The permitted side, end to end: a PATH-shimmed stand-in for the
+    Cypher server records the environment the launcher hands it. The
+    reader's server sees the reader's principal and the canon database
+    and no writer credential; the writer's server, the mirror."""
+    target, _ = born
+    env = read_config(target)
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    shim = shim_dir / "uvx"
+    shim.write_text("#!/bin/sh\nenv > \"$DUMP\"\n", encoding="utf-8")
+    shim.chmod(0o755)
+    doc = json.loads((target / ".mcp.json").read_text(encoding="utf-8"))
+    expectations = {
+        "neo4j": (env["NEO4J_READER_USERNAME"],
+                  env["NEO4J_READER_PASSWORD"], "hearth"),
+        "neo4j-scratch": (env["NEO4J_WRITER_USERNAME"],
+                          env["NEO4J_WRITER_PASSWORD"], "hearth-scratch"),
+    }
+    for name, (user, password, database) in expectations.items():
+        dump = tmp_path / f"{name}.env"
+        script = doc["mcpServers"][name]["args"][1]
+        result = subprocess.run(
+            ["/bin/sh", "-c", script], cwd=target,
+            env={"PATH": f"{shim_dir}:/usr/bin:/bin",
+                 "DUMP": str(dump)},
+            capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        served = dict(line.partition("=")[::2]
+                      for line in dump.read_text().splitlines())
+        assert served["NEO4J_USERNAME"] == user
+        assert served["NEO4J_PASSWORD"] == password
+        assert served["NEO4J_DATABASE"] == database
+        assert served["NEO4J_URI"] == env["NEO4J_URI"]
+        # the scrub: no credential the server does not need
+        other = (env["NEO4J_WRITER_PASSWORD"] if name == "neo4j"
+                 else env["NEO4J_READER_PASSWORD"])
+        assert other not in dump.read_text()
+        for scrubbed in ("NEO4J_READER_PASSWORD", "NEO4J_WRITER_PASSWORD",
+                         "NEO4J_READER_USERNAME", "NEO4J_WRITER_USERNAME"):
+            assert scrubbed not in served
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh launcher")
+def test_the_launcher_refuses_plainly_without_settings(born, tmp_path):
+    """Both refusals, by name: no settings file at all, and a settings
+    file that never provisioned the connection. Neither reaches exec."""
+    target, _ = born
+    doc = json.loads((target / ".mcp.json").read_text(encoding="utf-8"))
+    script = doc["mcpServers"]["neo4j"]["args"][1]
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    result = subprocess.run(["/bin/sh", "-c", script], cwd=bare,
+                            capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "Attempted to start the 'neo4j' MCP server" in result.stderr
+    assert "Failed due to: no .env beside .mcp.json" in result.stderr
+    assert "Copy .env.example" in result.stderr
+
+    unprovisioned = tmp_path / "unprovisioned"
+    unprovisioned.mkdir()
+    (unprovisioned / ".env").write_text(
+        "NEO4J_URI=bolt://localhost:7687\n", encoding="utf-8")
+    result = subprocess.run(["/bin/sh", "-c", script], cwd=unprovisioned,
+                            capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "Failed due to: .env carries no NEO4J_READER_PASSWORD" \
+        in result.stderr
+    assert "python -m graph connections" in result.stderr
+
+
+def test_an_existing_scaffold_is_never_rewritten(born):
+    """The owner's wiring wins: a hand-edited scaffold survives any
+    re-run of the verb untouched, byte for byte."""
+    target, _ = born
+    path = target / ".mcp.json"
+    path.write_text('{"mcpServers": {"hand": "wired"}}\n', encoding="utf-8")
+    assert connections.write_mcp(target, "hearth", "hearth-scratch") is False
+    assert path.read_text(encoding="utf-8") == \
+        '{"mcpServers": {"hand": "wired"}}\n'
 
 
 def test_init_scaffolds_even_when_the_dbms_is_unreachable(

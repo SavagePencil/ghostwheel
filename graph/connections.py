@@ -6,10 +6,11 @@ queries load-bearing); the WRITER authors the working copy. Both are
 created idempotently on the DBMS through the same admin connection
 the engine already uses to create databases, their passwords generated
 into the gitignored settings file — key names only in the example —
-and the project MCP scaffold carries credentials by environment
-expansion, never literals, so a session opened in the repo gets the
-connections automatically-with-option: the client asks before enabling
-a project's servers.
+and the project MCP scaffold is a self-contained launcher per server
+that reads the settings file itself — never credential literals, and
+never a lean on the host environment, so a session opened in the repo
+gets the connections however the editor was launched. The client asks
+before enabling a project's servers.
 """
 
 import json
@@ -270,31 +271,63 @@ def statements(canon_db, scratch_db, creds, reset=False):
     return plan
 
 
+def launcher_script(server_name, username_key, password_key, database):
+    """The self-contained launcher one MCP server entry runs: it reads
+    the knowledge base's own settings file, pins exactly the principal
+    this server is for, scrubs every credential the server does not
+    need, and execs the Cypher server with its four values alone. No
+    secret ever enters the tracked scaffold, and the launcher works
+    however the session was opened — a desktop-launched editor never
+    sourced .env, so the scaffold cannot lean on the host environment.
+    Assumes a POSIX sh; a consumer without one keeps the
+    owner's-wiring-wins escape hatch (an existing file is never
+    rewritten). Settings values must stay sh-sourceable — the engine
+    writes them so, and a hand-added value with spaces wants quotes."""
+    missing_env = (
+        f"Attempted to start the '{server_name}' MCP server from the "
+        "project scaffold. Failed due to: no .env beside .mcp.json — "
+        "the launcher reads the knowledge base's own settings. Copy "
+        ".env.example to .env and fill it in, then restart the session.")
+    missing_key = (
+        f"Attempted to start the '{server_name}' MCP server from the "
+        f"project scaffold. Failed due to: .env carries no "
+        f"{password_key} — the connection was never provisioned here. "
+        "Run: python -m graph connections")
+    return (
+        f"[ -f ./.env ] || {{ echo \"{missing_env}\" >&2; exit 1; }}; "
+        "set -a; . ./.env; set +a; "
+        f"[ -n \"${{{password_key}}}\" ] || "
+        f"{{ echo \"{missing_key}\" >&2; exit 1; }}; "
+        f"U=\"${{{username_key}}}\"; P=\"${{{password_key}}}\"; "
+        f"unset {READER_USERNAME_KEY} {READER_PASSWORD_KEY} "
+        f"{WRITER_USERNAME_KEY} {WRITER_PASSWORD_KEY}; "
+        f"NEO4J_USERNAME=\"$U\" NEO4J_PASSWORD=\"$P\" "
+        f"NEO4J_DATABASE=\"{database}\" exec uvx mcp-neo4j-cypher")
+
+
 def write_mcp(base_dir, canon_db, scratch_db):
     """The project-scoped MCP scaffold: reader on canon, writer on the
-    working copy, credentials by environment expansion — never a
-    literal. An existing file is kept as-is (the owner's wiring wins).
-    Returns True when the file was written."""
+    working copy, each server a self-contained launcher that reads the
+    settings file itself (see launcher_script) — never a credential
+    literal, and never a lean on the host environment. An existing
+    file is kept as-is (the owner's wiring wins). Returns True when
+    the file was written."""
     path = Path(base_dir) / MCP_FILE
     if path.exists():
         return False
 
-    def server(username_key, password_key, database):
+    def server(name, username_key, password_key, database):
         return {
-            "command": "uvx",
-            "args": ["mcp-neo4j-cypher"],
-            "env": {
-                "NEO4J_URI": "${NEO4J_URI}",
-                "NEO4J_USERNAME": "${%s}" % username_key,
-                "NEO4J_PASSWORD": "${%s}" % password_key,
-                "NEO4J_DATABASE": database,
-            },
+            "command": "/bin/sh",
+            "args": ["-c", launcher_script(name, username_key,
+                                           password_key, database)],
         }
 
     doc = {"mcpServers": {
-        "neo4j": server(READER_USERNAME_KEY, READER_PASSWORD_KEY, canon_db),
-        "neo4j-scratch": server(WRITER_USERNAME_KEY, WRITER_PASSWORD_KEY,
-                                scratch_db),
+        "neo4j": server("neo4j", READER_USERNAME_KEY,
+                        READER_PASSWORD_KEY, canon_db),
+        "neo4j-scratch": server("neo4j-scratch", WRITER_USERNAME_KEY,
+                                WRITER_PASSWORD_KEY, scratch_db),
     }}
     path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     return True
