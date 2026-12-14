@@ -485,10 +485,14 @@ materialize in exactly one place — a lens-scoped export
 (the shipped runtime graph). The full design, including the branch-isolation
 walkthrough, is in `python -m graph docs lenses`.
 
-## Cypher cookbook and canned checks
+## Canned checks
 
-- `graph/cypher/cookbook.md` — worked queries (knowledge Q&A, metamodel,
-  housekeeping), runnable in Neo4j's Query tool or via an MCP client.
+Teaching lives in canon, never in a loose query file: the graph-query
+conduct's idioms and each world's Guide map row are the surfaces, and a
+query method that earns keeping is canonized — a cross-world habit as a
+conventions ruling, a taste as a preferences ruling, a world-specific
+road as a Guide-row line.
+
 - `graph/cypher/checks/*.cypher` — consistency checks, run with `make check`.
   Two species: checks headed `// expect: empty` are **assertions** (rows mean a
   graph-integrity bug; `make check` exits non-zero); the rest are **finding
